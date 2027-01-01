@@ -1,6 +1,7 @@
 # Store uploads for any app: its identity comes from release/app.json in APP_ROOT.
 # The stores' own keys are in the environment; nothing signs in with a person's password.
 require "json"
+require "digest"
 require "tmpdir"
 require "fileutils"
 require "cfpropertylist"
@@ -116,7 +117,7 @@ platform :ios do
     request.body = body.to_json if body
     answer = Net::HTTP.start(uri.host, uri.port, use_ssl: true) { |http| http.request(request) }
     UI.user_error!("#{path}: #{answer.code} #{answer.body.to_s[0, 700]}") unless answer.is_a?(Net::HTTPSuccess)
-    JSON.parse(answer.body)["data"]
+    answer.body.to_s.empty? ? nil : JSON.parse(answer.body)["data"]
   end
 
   def cloud_product
@@ -262,13 +263,40 @@ platform :ios do
       place = PREVIEWS[size] || UI.user_error!("#{File.basename(file)} is #{size.join("x")}, Apple has no place for that")
       lang = File.basename(File.dirname(file))
       text = version.get_app_store_version_localizations.find { |l| l.locale == lang } || UI.user_error!("no #{lang} page in App Store Connect")
-      set = text.get_app_preview_sets(includes: "appPreviews").find { |s| s.preview_type == place } ||
-            text.create_app_preview_set(attributes: { previewType: place })
-      next UI.message("#{File.basename(file)} is there already") if (set.app_previews || []).any? { |v| v.file_name == File.basename(file) }
-      (set.app_previews || []).each(&:delete!)
-      set.upload_preview(path: file, wait_for_processing: true)
+      set = (apple("Get", "appStoreVersionLocalizations/#{text.id}/appPreviewSets").find { |s| s["attributes"]["previewType"] == place } ||
+             apple("Post", "appPreviewSets", { data: { type: "appPreviewSets", attributes: { previewType: place }, relationships: {
+               appStoreVersionLocalization: { data: { type: "appStoreVersionLocalizations", id: text.id } } } } }))["id"]
+      old = apple("Get", "appPreviewSets/#{set}/appPreviews")
+      done = old.any? { |v| v["attributes"]["fileName"] == File.basename(file) && v["attributes"].dig("assetDeliveryState", "state") =~ /COMPLETE/ }
+      next UI.message("#{File.basename(file)} is there already") if done && old.size == 1
+      old.each { |v| apple("Delete", "appPreviews/#{v["id"]}") }
+      upload_preview(set, file)
       UI.success("#{File.basename(file)} uploaded for #{place}")
     end
+  end
+
+  # Not fastlane's own upload_preview: 2.241 never tells Apple that the file is complete.
+  def upload_preview(set, file)
+    data = File.binread(file)
+    made = apple("Post", "appPreviews", { data: { type: "appPreviews", attributes: { fileName: File.basename(file), fileSize: data.bytesize },
+                 relationships: { appPreviewSet: { data: { type: "appPreviewSets", id: set } } } } })
+    made["attributes"]["uploadOperations"].each do |part|
+      uri = URI(part["url"])
+      request = Net::HTTP.const_get(part["method"].capitalize).new(uri)
+      part["requestHeaders"].each { |h| request[h["name"]] = h["value"] }
+      request.body = data[part["offset"], part["length"]]
+      answer = Net::HTTP.start(uri.host, uri.port, use_ssl: true) { |http| http.request(request) }
+      UI.user_error!("#{File.basename(file)}: Apple's storage answered #{answer.code}") unless answer.is_a?(Net::HTTPSuccess)
+    end
+    apple("Patch", "appPreviews/#{made["id"]}", { data: { type: "appPreviews", id: made["id"],
+          attributes: { uploaded: true, sourceFileChecksum: Digest::MD5.hexdigest(data) } } })
+    40.times do
+      state = apple("Get", "appPreviews/#{made["id"]}")["attributes"]["assetDeliveryState"]
+      return if state["state"] == "COMPLETE"
+      UI.user_error!("#{File.basename(file)}: Apple refused it: #{state["errors"]}") if state["state"] == "FAILED"
+      sleep 15
+    end
+    UI.important("#{File.basename(file)}: Apple is still working on it")
   end
 
   # Text, pictures and videos of release/listing/apple, as a draft nobody sees until a submission.
