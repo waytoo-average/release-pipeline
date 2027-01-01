@@ -73,7 +73,7 @@ jobs:
             listing-check) fast android listing check:true ;;
             apple-listing) fast ios listing tag:"$TAG" ;;
             iphone-setup) fast ios cloud_setup ;;
-            iphone-status) fast ios cloud_status ;;
+            iphone-status) fast ios cloud_status; fast ios testflight ;;
             iphone-build) fast ios cloud_build tag:"$TAG" ;;
             iphone-check) fast ios cloud_verify tag:"$TAG" ;;
             *) echo "::error::unknown job $DO"; exit 1 ;;

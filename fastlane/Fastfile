@@ -233,6 +233,21 @@ platform :ios do
     end
   end
 
+  desc "Who has the newest builds in TestFlight. Reads only, prints no names"
+  lane :testflight do
+    id = Spaceship::ConnectAPI::App.find(APP).id
+    apple("Get", "apps/#{id}/betaGroups?limit=20").each do |g|
+      a = g["attributes"]
+      people = Spaceship::ConnectAPI.get_beta_testers(filter: { betaGroups: g["id"] }, limit: 200).to_models.size
+      newest = (apple("Get", "betaGroups/#{g["id"]}/builds?limit=200") || []).map { |b| b["attributes"].values_at("version", "uploadedDate") }.max_by(&:last)
+      UI.success("group #{a["name"]}: internal #{a["isInternalGroup"]}, public link #{a["publicLinkEnabled"]}, testers #{people}, newest build #{newest}")
+    end
+    apple("Get", "builds?filter[app]=#{id}&limit=3&sort=-uploadedDate").each do |b|
+      detail = apple("Get", "builds/#{b["id"]}/buildBetaDetail")["attributes"]
+      UI.success("build #{b["attributes"].values_at("version", "processingState", "uploadedDate", "expired").join(" ")}: #{detail.slice("internalBuildState", "externalBuildState", "autoNotifyEnabled")}")
+    end
+  end
+
   desc "How far Apple is with the videos of the open version"
   lane :previews do
     version = Spaceship::ConnectAPI::App.find(APP).get_edit_app_store_version(platform: Spaceship::ConnectAPI::Platform::IOS)
