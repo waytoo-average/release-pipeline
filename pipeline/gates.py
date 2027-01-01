@@ -31,7 +31,7 @@ def release_file(base, p):
     if data.get('type') not in version.TYPES:
         out.append(f"unknown release type {data.get('type')}")
     if data.get('listing'):
-        out += listing(base)
+        out += listing(base) + no_video_link(base)
     return out
 
 
@@ -68,6 +68,12 @@ def listing(base):
     if not (base / 'release' / 'listing').is_dir():
         out.append('release/listing is missing')
     return out
+
+
+def no_video_link(base):
+    """Google Play shows a video only from YouTube, as a link in video.txt."""
+    return [f'{f.relative_to(base).as_posix()} is not a YouTube link' for f in (base / 'release/listing/play').glob('*/video.txt')
+            if not re.match(r'https://(www\.youtube\.com/watch\?v=|youtu\.be/)[\w-]{11}$', f.read_text(encoding='utf-8').strip())]
 
 
 def collected(base, p):

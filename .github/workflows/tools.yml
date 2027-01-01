@@ -1,6 +1,7 @@
 # Small jobs around the stores. None of them sends anything to users.
 #   keys            tries every key and reads what each store has now
 #   apple-missing   what App Store Connect still misses before a submission
+#   apple-listing   puts the App Store text, pictures and videos in the draft version, submits nothing
 #   listing-check   lets Google Play check the store text and pictures without publishing them
 #   iphone-setup    Xcode Cloud: on, and started only by the pipeline
 #   iphone-status   how the newest iPhone builds went, and why one failed
@@ -40,6 +41,17 @@ jobs:
         with: { repository: waytoo-average/release-pipeline, ref: "${{ inputs.pipeline }}", path: .pipeline }
       - uses: ruby/setup-ruby@v1
         with: { ruby-version: '3.3', bundler-cache: true, working-directory: .pipeline }
+      - if: inputs.do == 'apple-listing'
+        name: Store videos
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release view store-media > /dev/null 2>&1 || exit 0
+          gh release download store-media -p '*.mp4' -D store-media
+          sudo apt-get install -y -qq ffmpeg > /dev/null
+          for f in store-media/*.mp4; do
+            IFS=. read -r store lang name _ <<< "$(basename "$f")"
+            mkdir -p "release/listing/$store-previews/$lang" && mv "$f" "release/listing/$store-previews/$lang/$name.mp4"
+          done
       - working-directory: .pipeline
         run: |
           export APP_ROOT="$GITHUB_WORKSPACE"
@@ -60,6 +72,7 @@ jobs:
               exit $bad ;;
             apple-missing) fast ios readiness ;;
             listing-check) fast android listing check:true ;;
+            apple-listing) fast ios listing tag:"$TAG" ;;
             iphone-setup) fast ios cloud_setup ;;
             iphone-status) fast ios cloud_status ;;
             iphone-build) fast ios cloud_build tag:"$TAG" ;;

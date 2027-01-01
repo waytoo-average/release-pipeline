@@ -14,7 +14,7 @@ which is why this repo can be public (GitHub only lets repos of different owners
 | `release/steps/` | The scripts of its own steps |
 | `release/notes/<version>.json` | What's new, one text per language |
 | `release/privacy.json` | Permissions and packages the store privacy answers were given for |
-| `release/listing/` | Store text and pictures (optional): `play/<lang>/`, `apple/<lang>/`, `apple-screenshots/<lang>/` |
+| `release/listing/` | Store text and pictures (optional): `play/<lang>/`, `apple/<lang>/`, `apple-screenshots/<lang>/`. Videos: `play/<lang>/video.txt` holds the YouTube link; Apple's are files of a GitHub release named `store-media` (`apple.<lang>.<name>.mp4`) |
 | `release/dry/` | Made-up copies of the private files, for practice runs |
 | `.github/workflows/` | Three short files that call this repo (copy them from an app that has them) |
 

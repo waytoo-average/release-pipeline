@@ -55,6 +55,17 @@ jobs:
         with: { repository: waytoo-average/release-pipeline, ref: "${{ inputs.pipeline }}", path: .pipeline }
       - uses: ruby/setup-ruby@v1
         with: { ruby-version: '3.3', bundler-cache: true, working-directory: .pipeline }
+      # Videos are too big for git: they are files of the GitHub release "store-media", named <store>.<lang>.<name>.mp4
+      - name: Store videos
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release view store-media > /dev/null 2>&1 || exit 0
+          gh release download store-media -p '*.mp4' -D store-media
+          sudo apt-get install -y -qq ffmpeg > /dev/null
+          for f in store-media/*.mp4; do
+            IFS=. read -r store lang name _ <<< "$(basename "$f")"
+            mkdir -p "release/listing/$store-previews/$lang" && mv "$f" "release/listing/$store-previews/$lang/$name.mp4"
+          done
       - uses: ./.pipeline/.github/actions/msstore
         if: env.MS_CLIENT_SECRET != ''
       - env: { STEP_ENV: "${{ secrets.STEP_ENV }}", DRY_RUN: "${{ inputs.dry_run }}" }

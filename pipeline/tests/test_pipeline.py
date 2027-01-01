@@ -132,6 +132,10 @@ class Gates(Copy):
         f.parent.mkdir(parents=True)
         f.write_text('x' * 31)
         self.assertIn('31 characters', gates.listing(self.root)[0])
+        video = f.with_name('video.txt')
+        for link, fine in (('https://www.youtube.com/watch?v=abcdefghijk', True), ('https://youtu.be/abcdefghijk', True), ('showcase.mp4', False)):
+            video.write_text(link)
+            self.assertEqual(gates.no_video_link(self.root) == [], fine)
 
 
 class Files(unittest.TestCase):
