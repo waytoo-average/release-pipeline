@@ -98,7 +98,8 @@ jobs:
     name: ${{ fromJSON(needs.plan.outputs.before_name)[matrix.step] }}
     runs-on: ${{ fromJSON(needs.plan.outputs.before_runner)[matrix.step] }}
     timeout-minutes: ${{ fromJSON(needs.plan.outputs.before_minutes)[matrix.step] }}
-    continue-on-error: ${{ !fromJSON(needs.plan.outputs.before_required)[matrix.step] }}
+    # A practice run shows every problem instead of stopping at the first.
+    continue-on-error: ${{ needs.plan.outputs.dry == 'true' || !fromJSON(needs.plan.outputs.before_required)[matrix.step] }}
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@v7
