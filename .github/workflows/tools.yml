@@ -6,6 +6,8 @@
 #   iphone-setup    Xcode Cloud: on, and started only by the pipeline
 #   iphone-status   how the newest iPhone builds went, and why one failed
 #   iphone-hold     TestFlight: keeps the newest build from outside testers
+#   iphone-review   TestFlight: the newest build to the small group "Close testers", and to Apple's test review
+#   iphone-tester   adds one person to that group; the email goes in the tag field
 #   iphone-build    builds a version tag now
 #   iphone-check    opens the newest finished iPhone app: right version, right server, push
 name: tools
@@ -76,6 +78,8 @@ jobs:
             iphone-setup) fast ios cloud_setup ;;
             iphone-status) fast ios cloud_status; fast ios testflight ;;
             iphone-hold) fast ios outside_testers send:false ;;
+            iphone-review) fast ios close_review ;;
+            iphone-tester) echo "::add-mask::$TAG"; fast ios close_tester email:"$TAG" ;;
             iphone-build) fast ios cloud_build tag:"$TAG" ;;
             iphone-check) fast ios cloud_verify tag:"$TAG" ;;
             *) echo "::error::unknown job $DO"; exit 1 ;;

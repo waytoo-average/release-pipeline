@@ -243,6 +243,44 @@ platform :ios do
     UI.success("build #{build["attributes"]["version"]}: #{now["attributes"].slice("externalBuildState", "autoNotifyEnabled")}")
   end
 
+  CLOSE = "Close testers".freeze
+
+  def newest_build
+    apple("Get", "builds?filter[app]=#{Spaceship::ConnectAPI::App.find(APP).id}&limit=1&sort=-uploadedDate").first
+  end
+
+  # A small outside group without a public link, apart from the group students are in.
+  def close_group
+    id = Spaceship::ConnectAPI::App.find(APP).id
+    apple("Get", "apps/#{id}/betaGroups?limit=50").find { |g| g["attributes"]["name"] == CLOSE && !g["attributes"]["isInternalGroup"] } ||
+      apple("Post", "betaGroups", { data: { type: "betaGroups", attributes: { name: CLOSE, publicLinkEnabled: false, feedbackEnabled: true },
+            relationships: { app: { data: { type: "apps", id: id } } } } })
+  end
+
+  desc "TestFlight: give the newest build to the close testers only, and ask Apple to review it for testing"
+  lane :close_review do
+    build = newest_build
+    number = build["attributes"]["version"]
+    group = close_group
+    apple("Post", "betaGroups/#{group["id"]}/relationships/builds", { data: [{ type: "builds", id: build["id"] }] })
+    state = apple("Get", "builds/#{build["id"]}/buildBetaDetail")["attributes"]["externalBuildState"]
+    if state == "READY_FOR_BETA_SUBMISSION"
+      apple("Post", "betaAppReviewSubmissions", { data: { type: "betaAppReviewSubmissions",
+            relationships: { build: { data: { type: "builds", id: build["id"] } } } } })
+      state = apple("Get", "builds/#{build["id"]}/buildBetaDetail")["attributes"]["externalBuildState"]
+    end
+    UI.success("build #{number}: #{state}")
+    apple("Get", "betaGroups?filter[builds]=#{build["id"]}").each { |g| UI.success("build #{number} is in group #{g["attributes"]["name"]}, public link #{g["attributes"]["publicLinkEnabled"] == true}") }
+  end
+
+  desc "TestFlight: add one person to the close testers"
+  lane :close_tester do |options|
+    email = options.fetch(:email).strip
+    apple("Post", "betaTesters", { data: { type: "betaTesters", attributes: { email: email },
+          relationships: { betaGroups: { data: [{ type: "betaGroups", id: close_group["id"] }] } } } })
+    UI.success("added")
+  end
+
   desc "Who has the newest builds in TestFlight. Reads only, prints no names"
   lane :testflight do
     id = Spaceship::ConnectAPI::App.find(APP).id
