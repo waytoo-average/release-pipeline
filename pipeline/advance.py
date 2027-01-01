@@ -60,10 +60,11 @@ def crashes(state, env, p):
     s = p.get('sentry')
     if not s or not env.get('SENTRY_AUTH_TOKEN'):
         return None
-    query = urllib.parse.urlencode({
-        'field': 'sum(session)', 'groupBy': 'session.status', 'statsPeriod': '14d', 'project': '-1',
-        'includeSeries': '0', 'environment': s.get('environment', 'production'),
-        'query': f"release:{s.get('release', '{version}').format(version=state['version'])}+*"})
+    # Sentry has no wildcards here, so it lists every release and ours are picked out below: the iPhone and the
+    # Android build of one version have different build numbers.
+    query = urllib.parse.urlencode([
+        ('field', 'sum(session)'), ('groupBy', 'release'), ('groupBy', 'session.status'), ('statsPeriod', '14d'),
+        ('project', '-1'), ('includeSeries', '0'), ('query', f"environment:{s.get('environment', 'production')}")])
     req = urllib.request.Request(f"https://{s['host']}/api/0/organizations/{s['org']}/sessions/?{query}",
                                  headers={'Authorization': f"Bearer {env['SENTRY_AUTH_TOKEN']}"})
     try:
@@ -73,8 +74,13 @@ def crashes(state, env, p):
         why = e.read().decode('utf-8', 'replace')[:300] if isinstance(e, urllib.error.HTTPError) else e
         print(f'Sentry: {getattr(e, "code", type(e).__name__)} {why}')
         return None
-    count = {g['by']['session.status']: g['totals']['sum(session)'] for g in groups}
-    return {'sessions': sum(count.values()), 'crashed': count.get('crashed', 0)}
+    return count_sessions(groups, s.get('release', '{version}').format(version=state['version']))
+
+
+def count_sessions(groups, version):
+    ours = [g for g in groups if (g['by']['release'] or '').startswith(version + '+')]
+    return {'sessions': sum(g['totals']['sum(session)'] for g in ours),
+            'crashed': sum(g['totals']['sum(session)'] for g in ours if g['by']['session.status'] == 'crashed')}
 
 
 def issue(tag):
@@ -158,8 +164,9 @@ def main():
     args = ap.parse_args()
     p = app.load()
     if args.crashes:
-        seen = crashes({'version': '0'}, os.environ, p)
-        print('Sentry token works' if seen is not None else '::error::Sentry refused the token')
+        version = json.loads((ROOT / 'release' / 'release.json').read_text())['version'] if (ROOT / 'release' / 'release.json').exists() else '0'
+        seen = crashes({'version': version}, os.environ, p)
+        print(f'Sentry token works, {version}: {seen}' if seen is not None else '::error::Sentry did not answer')
         return 0 if seen is not None else 1
     owner = p['owner']
     with tempfile.TemporaryDirectory() as tmp:

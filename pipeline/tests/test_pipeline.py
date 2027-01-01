@@ -267,6 +267,13 @@ class Stores(unittest.TestCase):
             with mock.patch.object(advance, 'gh', return_value=events(who)):
                 self.assertEqual(advance.approved(1, P['owner']), yes)
 
+    def test_sessions_of_both_phones_and_of_no_other_version(self):
+        def g(release, status, n):
+            return {'by': {'release': release, 'session.status': status}, 'totals': {'sum(session)': n}}
+        groups = [g('a@1.1.3+33', 'healthy', 90), g('a@1.1.3+40', 'crashed', 2), g('a@1.1.30+50', 'crashed', 9),
+                  g('b@1.1.3+33', 'crashed', 9), g(None, 'healthy', 5)]
+        self.assertEqual(advance.count_sessions(groups, 'a@1.1.3'), {'sessions': 92, 'crashed': 2})
+
     def test_the_issue_lists_the_phone_checks(self):
         r = {'type': 'fix'}
         notes = {'en': 'a', 'ar': 'b'}
