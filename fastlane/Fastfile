@@ -233,6 +233,16 @@ platform :ios do
     end
   end
 
+  desc "TestFlight: may Apple send the newest build to outside testers by itself? send:false holds it, nothing is removed"
+  lane :outside_testers do |options|
+    id = Spaceship::ConnectAPI::App.find(APP).id
+    build = apple("Get", "builds?filter[app]=#{id}&limit=1&sort=-uploadedDate").first
+    detail = apple("Get", "builds/#{build["id"]}/buildBetaDetail")
+    now = apple("Patch", "buildBetaDetails/#{detail["id"]}", { data: { type: "buildBetaDetails", id: detail["id"],
+                attributes: { autoNotifyEnabled: options[:send].to_s == "true" } } })
+    UI.success("build #{build["attributes"]["version"]}: #{now["attributes"].slice("externalBuildState", "autoNotifyEnabled")}")
+  end
+
   desc "Who has the newest builds in TestFlight. Reads only, prints no names"
   lane :testflight do
     id = Spaceship::ConnectAPI::App.find(APP).id
