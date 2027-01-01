@@ -9,7 +9,7 @@ Puts an app's release keys into its GitHub repo, once. The owner runs this; no k
   android  the signing key and its passwords file
   play     the Google Play service account file
   apple    the App Store Connect key (.p8) and its two ids
-  sentry   the token that reads crash numbers (organization token, scope org:read)
+  sentry   the token that reads crash numbers (personal token, scope org:read)
   cloud    copies the settings file, ready to paste in Xcode Cloud as the secret PROD_CONFIG_B64
 #>
 param(
