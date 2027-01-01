@@ -267,7 +267,7 @@ platform :ios do
              apple("Post", "appPreviewSets", { data: { type: "appPreviewSets", attributes: { previewType: place }, relationships: {
                appStoreVersionLocalization: { data: { type: "appStoreVersionLocalizations", id: text.id } } } } }))["id"]
       old = apple("Get", "appPreviewSets/#{set}/appPreviews")
-      done = old.any? { |v| v["attributes"]["fileName"] == File.basename(file) && v["attributes"].dig("assetDeliveryState", "state") =~ /COMPLETE/ }
+      done = old.any? { |v| v["attributes"]["fileName"] == File.basename(file) && v["attributes"].dig("assetDeliveryState", "state") == "COMPLETE" }
       next UI.message("#{File.basename(file)} is there already") if done && old.size == 1
       old.each { |v| apple("Delete", "appPreviews/#{v["id"]}") }
       upload_preview(set, file)
