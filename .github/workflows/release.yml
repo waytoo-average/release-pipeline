@@ -39,6 +39,12 @@ jobs:
       package: ${{ steps.p.outputs.package }}
       flavor: ${{ steps.p.outputs.flavor }}
       before: ${{ steps.p.outputs.before }}
+      before_name: ${{ steps.p.outputs.before_name }}
+      before_runner: ${{ steps.p.outputs.before_runner }}
+      before_flutter: ${{ steps.p.outputs.before_flutter }}
+      before_node: ${{ steps.p.outputs.before_node }}
+      before_required: ${{ steps.p.outputs.before_required }}
+      before_minutes: ${{ steps.p.outputs.before_minutes }}
       after: ${{ steps.p.outputs.after }}
     steps:
       - uses: actions/checkout@v7
@@ -89,27 +95,27 @@ jobs:
     strategy:
       fail-fast: false
       matrix: { step: "${{ fromJSON(needs.plan.outputs.before) }}" }
-    name: ${{ matrix.step.name }}
-    runs-on: ${{ matrix.step.runner }}
-    timeout-minutes: ${{ matrix.step.minutes }}
-    continue-on-error: ${{ !matrix.step.required }}
+    name: ${{ fromJSON(needs.plan.outputs.before_name)[matrix.step] }}
+    runs-on: ${{ fromJSON(needs.plan.outputs.before_runner)[matrix.step] }}
+    timeout-minutes: ${{ fromJSON(needs.plan.outputs.before_minutes)[matrix.step] }}
+    continue-on-error: ${{ !fromJSON(needs.plan.outputs.before_required)[matrix.step] }}
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@v7
         with: { ref: "${{ inputs.ref }}" }
       - uses: actions/checkout@v7
         with: { repository: waytoo-average/release-pipeline, ref: "${{ inputs.pipeline }}", path: .pipeline }
-      - if: matrix.step.node != ''
+      - if: fromJSON(needs.plan.outputs.before_node)[matrix.step] != ''
         uses: actions/setup-node@v6
-        with: { node-version: "${{ matrix.step.node }}" }
-      - if: matrix.step.flutter
+        with: { node-version: "${{ fromJSON(needs.plan.outputs.before_node)[matrix.step] }}" }
+      - if: fromJSON(needs.plan.outputs.before_flutter)[matrix.step]
         uses: ./.pipeline/.github/actions/flutter
         with: { version: "${{ needs.plan.outputs.flutter }}", app_dir: "${{ needs.plan.outputs.app_dir }}" }
-      - name: ${{ matrix.step.name }}
-        env: { STEP_ENV: "${{ secrets.STEP_ENV }}", RUN: "${{ matrix.step.run }}", DRY: "${{ needs.plan.outputs.dry }}" }
+      - name: The step
+        env: { STEP_ENV: "${{ secrets.STEP_ENV }}", STEP: "${{ matrix.step }}", DRY: "${{ needs.plan.outputs.dry }}" }
         run: |
           set -a; eval "$(printf '%s\n' "$STEP_ENV" | python -c 'import sys,shlex; [print(k+"="+shlex.quote(v)) for k,_,v in (l.rstrip("\n").partition("=") for l in sys.stdin) if k.isidentifier()]')"; set +a
-          bash -euo pipefail -c "$RUN"
+          bash -euo pipefail -c "$(python .pipeline/pipeline/appfile.py command before-build "$STEP")"
 
   android:
     needs: [plan, before]

@@ -1,7 +1,7 @@
 """Reads an app's profile, release/app.json. README.md explains every field.
 
   python pipeline/appfile.py outputs          the profile as GitHub job outputs
-  python pipeline/appfile.py steps <when>     the app's own steps for that moment, as a job matrix
+  python pipeline/appfile.py command <when> <n>  what the app's n-th step of that moment runs
   python pipeline/appfile.py run <when>       runs them here, one after the other
 """
 import json
@@ -74,11 +74,14 @@ def run(p, when, base):
 
 def outputs(p):
     a = p.get('android') or {}
+    before = steps(p, 'before-build')
     return {
         'app_dir': p.get('app_dir', '.'), 'flutter': p.get('flutter', ''), 'config': p.get('config', ''),
         'android': str(bool(p.get('android'))).lower(), 'ios': str(bool(p.get('ios'))).lower(),
         'windows': str(bool(p.get('windows'))).lower(), 'package': a.get('package', ''), 'flavor': a.get('flavor', ''),
-        'before': json.dumps(steps(p, 'before-build')), 'after': json.dumps(steps(p, 'after-build')),
+        # Plain lists, never objects: GitHub hides '{' as soon as a saved key has it alone on a line, and then drops the output.
+        'before': json.dumps(list(range(len(before)))), 'after': json.dumps(list(range(len(steps(p, 'after-build'))))),
+        **{f'before_{k}': json.dumps([s[k] for s in before]) for k in ('name', 'runner', 'flutter', 'node', 'required', 'minutes')},
     }
 
 
@@ -89,8 +92,8 @@ def main():
     if command == 'outputs':
         for k, v in outputs(p).items():
             print(f'{k}={v}')
-    elif command == 'steps':
-        print(json.dumps(steps(p, rest[0])))
+    elif command == 'command':
+        print(steps(p, rest[0])[int(rest[1])]['run'])
     elif command == 'run':
         return 0 if run(p, rest[0], root()) else 1
     return 0

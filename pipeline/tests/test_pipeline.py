@@ -52,6 +52,11 @@ class Profile(unittest.TestCase):
         self.assertEqual([s['name'] for s in app.steps(P, 'before-build')], ['Tests'])
         self.assertEqual(json.loads(app.outputs(P)['after']), [])
 
+    def test_no_output_holds_a_brace(self):
+        out = app.outputs(P)
+        self.assertEqual((out['before'], json.loads(out['before_name'])), ('[0]', ['Tests']))
+        self.assertFalse([k for k, v in out.items() if '{' in v or '}' in v])
+
     @unittest.skipUnless(shutil.which('bash'), 'needs bash')
     def test_only_a_required_step_stops_it(self):
         self.assertFalse(app.run(P, 'before-users', HERE))
