@@ -273,6 +273,13 @@ platform :ios do
     apple("Get", "betaGroups?filter[builds]=#{build["id"]}").each { |g| UI.success("build #{number} is in group #{g["attributes"]["name"]}, public link #{g["attributes"]["publicLinkEnabled"] == true}") }
   end
 
+  desc "TestFlight: a link to join the close testers, for at most that many people"
+  lane :close_link do |options|
+    group = apple("Patch", "betaGroups/#{close_group["id"]}", { data: { type: "betaGroups", id: close_group["id"], attributes: {
+      publicLinkEnabled: true, publicLinkLimitEnabled: true, publicLinkLimit: (options[:most] || 20).to_i } } })
+    UI.success("link: #{group["attributes"]["publicLink"]}, for at most #{group["attributes"]["publicLinkLimit"]}")
+  end
+
   desc "TestFlight: add one person to the close testers"
   lane :close_tester do |options|
     email = options.fetch(:email).strip
