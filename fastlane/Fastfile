@@ -233,6 +233,18 @@ platform :ios do
     end
   end
 
+  desc "How far Apple is with the videos of the open version"
+  lane :previews do
+    version = Spaceship::ConnectAPI::App.find(APP).get_edit_app_store_version(platform: Spaceship::ConnectAPI::Platform::IOS)
+    version.get_app_store_version_localizations.each do |text|
+      apple("Get", "appStoreVersionLocalizations/#{text.id}/appPreviewSets").each do |set|
+        apple("Get", "appPreviewSets/#{set["id"]}/appPreviews").each do |v|
+          UI.success("video #{text.locale} #{set["attributes"]["previewType"]} #{v["attributes"]["fileName"]}: #{v["attributes"]["assetDeliveryState"]}")
+        end
+      end
+    end
+  end
+
   desc "Fails while Apple has not finished processing a build of this version"
   lane :ready do |options|
     build = latest_testflight_build_number(app_identifier: APP, version: options.fetch(:version), initial_build_number: 0)
@@ -269,6 +281,9 @@ platform :ios do
       old = apple("Get", "appPreviewSets/#{set}/appPreviews")
       done = old.any? { |v| v["attributes"]["fileName"] == File.basename(file) && v["attributes"].dig("assetDeliveryState", "state") == "COMPLETE" }
       next UI.message("#{File.basename(file)} is there already") if done && old.size == 1
+      # Apple can need an hour after it has the whole file. Sending it again would only start that over.
+      waiting = old.find { |v| v["attributes"]["fileName"] == File.basename(file) && v["attributes"].dig("assetDeliveryState", "state") == "UPLOAD_COMPLETE" }
+      next UI.important("#{File.basename(file)}: Apple has it and is still working on it") if waiting && old.size == 1
       old.each { |v| apple("Delete", "appPreviews/#{v["id"]}") }
       upload_preview(set, file)
       UI.success("#{File.basename(file)} uploaded for #{place}")
@@ -290,7 +305,7 @@ platform :ios do
     end
     apple("Patch", "appPreviews/#{made["id"]}", { data: { type: "appPreviews", id: made["id"],
           attributes: { uploaded: true, sourceFileChecksum: Digest::MD5.hexdigest(data) } } })
-    40.times do
+    16.times do
       state = apple("Get", "appPreviews/#{made["id"]}")["attributes"]["assetDeliveryState"]
       return if state["state"] == "COMPLETE"
       UI.user_error!("#{File.basename(file)}: Apple refused it: #{state["errors"]}") if state["state"] == "FAILED"

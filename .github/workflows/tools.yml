@@ -26,7 +26,7 @@ permissions: { contents: read }
 jobs:
   tools:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     env:
       SUPPLY_JSON_KEY_DATA: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
@@ -69,7 +69,7 @@ jobs:
                 if [ -n "$SENTRY_AUTH_TOKEN" ]; then python3 pipeline/advance.py --crashes || bad=1; else echo "::warning::no Sentry token yet"; fi
               fi
               exit $bad ;;
-            apple-missing) fast ios readiness ;;
+            apple-missing) fast ios readiness; fast ios previews ;;
             listing-check) fast android listing check:true ;;
             apple-listing) fast ios listing tag:"$TAG" ;;
             iphone-setup) fast ios cloud_setup ;;
