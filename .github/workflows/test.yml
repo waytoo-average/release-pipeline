@@ -1,0 +1,17 @@
+# Tests of the pipeline itself.
+name: test
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 -m unittest discover -s pipeline/tests -v
+      - uses: ruby/setup-ruby@v1
+        with: { ruby-version: '3.3', bundler-cache: true }
+      - name: The store steps load for the example app
+        run: APP_ROOT="$PWD/pipeline/tests/app" bundle exec fastlane lanes

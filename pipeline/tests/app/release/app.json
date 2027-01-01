@@ -1,0 +1,20 @@
+{
+  "name": "Example",
+  "owner": "waytoo-average",
+  "flutter": "3.47.0",
+  "languages": { "en": { "play": "en-US", "apple": "en-US" }, "ar": { "play": "ar", "apple": "ar-SA" } },
+  "version_files": [
+    { "file": "pubspec.yaml", "pattern": "(?m)^(\\s*msix_version:\\s*)[\\d.]+", "value": "{version}.0" },
+    { "file": "installer/setup.iss", "pattern": "(#define MyAppVersion \")[^\"]+" }
+  ],
+  "android": { "package": "com.example.app" },
+  "ios": { "bundle": "com.example.app" },
+  "windows": { "store_id": "9NEXAMPLE" },
+  "sentry": { "host": "sentry.io", "org": "example", "release": "example@{version}" },
+  "phone_checks": ["Sign in"],
+  "steps": [
+    { "name": "Tests", "when": "before-build", "run": "flutter test", "flutter": true },
+    { "name": "Tell the shop", "when": "after-release", "run": "exit 3", "required": false },
+    { "name": "Server is ready", "when": "before-users", "run": "exit 3" }
+  ]
+}

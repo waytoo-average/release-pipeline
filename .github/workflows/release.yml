@@ -1,0 +1,249 @@
+# Builds a version and hands it to the testers. Called by an app's own small workflow (README.md).
+#   tag v1.1.3+33   the real thing: every check must pass, then the stores' test tracks
+#   tag dry-<name>  the same work with throwaway keys and settings; publishes nothing
+# After this, rollout.yml moves the release from testers to everyone.
+name: release
+on:
+  workflow_call:
+    inputs:
+      ref: { type: string, required: true, description: The tag to release }
+      pipeline: { type: string, default: v1, description: Which version of this repo does the work }
+    secrets:
+      APP_FILES_B64: { required: false }
+      ANDROID_KEYSTORE_B64: { required: false }
+      ANDROID_KEY_PROPERTIES_B64: { required: false }
+      PLAY_SERVICE_ACCOUNT_JSON: { required: false }
+      ASC_KEY_ID: { required: false }
+      ASC_ISSUER_ID: { required: false }
+      ASC_KEY_P8: { required: false }
+      SENTRY_AUTH_TOKEN: { required: false }
+      STEP_ENV: { required: false, description: "Lines of NAME=value for the app's own steps" }
+
+permissions: { contents: read }
+env:
+  REF: ${{ inputs.ref }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: { contents: write }
+    outputs:
+      dry: ${{ steps.p.outputs.dry }}
+      tag: ${{ steps.p.outputs.tag }}
+      app_dir: ${{ steps.p.outputs.app_dir }}
+      flutter: ${{ steps.p.outputs.flutter }}
+      config: ${{ steps.p.outputs.config }}
+      android: ${{ steps.p.outputs.android }}
+      ios: ${{ steps.p.outputs.ios }}
+      package: ${{ steps.p.outputs.package }}
+      flavor: ${{ steps.p.outputs.flavor }}
+      before: ${{ steps.p.outputs.before }}
+      after: ${{ steps.p.outputs.after }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: "${{ inputs.ref }}", fetch-depth: 0 }
+      - uses: actions/checkout@v7
+        with: { repository: waytoo-average/release-pipeline, ref: "${{ inputs.pipeline }}", path: .pipeline }
+      - id: p
+        name: Release checks
+        env:
+          FILES: ${{ secrets.APP_FILES_B64 != '' }}
+          SIGNING: ${{ secrets.ANDROID_KEYSTORE_B64 != '' && secrets.ANDROID_KEY_PROPERTIES_B64 != '' }}
+          PLAY: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON != '' }}
+          APPLE: ${{ secrets.ASC_KEY_P8 != '' && secrets.ASC_KEY_ID != '' && secrets.ASC_ISSUER_ID != '' }}
+          CRASHES: ${{ secrets.SENTRY_AUTH_TOKEN != '' }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 .pipeline/pipeline/appfile.py outputs >> "$GITHUB_OUTPUT"
+          tag=$(python3 .pipeline/pipeline/version.py show)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          case "$REF" in
+            dry-*)
+              echo "dry=true" >> "$GITHUB_OUTPUT"
+              python3 .pipeline/pipeline/gates.py || echo "::warning::a real release would stop here"
+              exit 0 ;;
+          esac
+          echo "dry=false" >> "$GITHUB_OUTPUT"
+          [ "$REF" = "$tag" ] || { echo "::error::the tag is $REF but the code is $tag"; exit 1; }
+          git merge-base --is-ancestor HEAD origin/main || { echo "::error::releases are cut from main"; exit 1; }
+          has() { python3 -c "import json,sys; sys.exit(not json.load(open('$1')).get('$2'))"; }
+          stop=0
+          missing() { echo "::error::$1 (set_keys.ps1)"; stop=1; }
+          if has release/app.json private_files && [ "$FILES" != true ]; then missing "the settings files are not set"; fi
+          if has release/app.json android; then
+            [ "$SIGNING" = true ] || missing "the Android signing keys are not set"
+            [ "$PLAY" = true ] || missing "the Google Play key is not set"
+          fi
+          if has release/app.json ios && [ "$APPLE" != true ]; then missing "the App Store keys are not set"; fi
+          # Straight to everyone has no crash watch, so it does not need Sentry.
+          has release/release.json straight || [ "$CRASHES" = true ] || missing "the Sentry token is not set"
+          python3 .pipeline/pipeline/gates.py || stop=1
+          [ "$stop" = 0 ] || exit 1
+          gh release view "$tag" > /dev/null 2>&1 || gh release create "$tag" --draft --prerelease --title "$tag" --notes ''
+
+  # The app's own steps of before-build, side by side.
+  before:
+    needs: plan
+    if: needs.plan.outputs.before != '[]'
+    strategy:
+      fail-fast: false
+      matrix: { step: "${{ fromJSON(needs.plan.outputs.before) }}" }
+    name: ${{ matrix.step.name }}
+    runs-on: ${{ matrix.step.runner }}
+    timeout-minutes: ${{ matrix.step.minutes }}
+    continue-on-error: ${{ !matrix.step.required }}
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: "${{ inputs.ref }}" }
+      - uses: actions/checkout@v7
+        with: { repository: waytoo-average/release-pipeline, ref: "${{ inputs.pipeline }}", path: .pipeline }
+      - if: matrix.step.node != ''
+        uses: actions/setup-node@v6
+        with: { node-version: "${{ matrix.step.node }}" }
+      - if: matrix.step.flutter
+        uses: ./.pipeline/.github/actions/flutter
+        with: { version: "${{ needs.plan.outputs.flutter }}", app_dir: "${{ needs.plan.outputs.app_dir }}" }
+      - name: ${{ matrix.step.name }}
+        env: { STEP_ENV: "${{ secrets.STEP_ENV }}", RUN: "${{ matrix.step.run }}", DRY: "${{ needs.plan.outputs.dry }}" }
+        run: |
+          set -a; eval "$(printf '%s\n' "$STEP_ENV" | python -c 'import sys,shlex; [print(k+"="+shlex.quote(v)) for k,_,v in (l.rstrip("\n").partition("=") for l in sys.stdin) if k.isidentifier()]')"; set +a
+          bash -euo pipefail -c "$RUN"
+
+  android:
+    needs: [plan, before]
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.android == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions: { contents: write }
+    env: { DRY: "${{ needs.plan.outputs.dry }}", GH_TOKEN: "${{ github.token }}", TAG: "${{ needs.plan.outputs.tag }}" }
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: "${{ inputs.ref }}" }
+      - uses: actions/checkout@v7
+        with: { repository: waytoo-average/release-pipeline, ref: "${{ inputs.pipeline }}", path: .pipeline }
+      - uses: ./.pipeline/.github/actions/flutter
+        with: { version: "${{ needs.plan.outputs.flutter }}", app_dir: "${{ needs.plan.outputs.app_dir }}" }
+      - name: Make room (a Flutter build needs more than the machine has free)
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL /usr/local/lib/android/sdk/ndk
+          # 8 GB of memory is not enough for Gradle, Kotlin and the Dart compiler together.
+          sudo fallocate -l 12G /mnt/more-swap 2> /dev/null || sudo dd if=/dev/zero of=/mnt/more-swap bs=1M count=12288 status=none
+          sudo chmod 600 /mnt/more-swap && sudo mkswap /mnt/more-swap > /dev/null && sudo swapon /mnt/more-swap
+          df -h / | tail -1; free -h
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 17 }
+      - name: Settings and signing
+        env:
+          APP_FILES_B64: ${{ secrets.APP_FILES_B64 }}
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEY_PROPERTIES_B64: ${{ secrets.ANDROID_KEY_PROPERTIES_B64 }}
+        run: python3 .pipeline/pipeline/app_files.py android
+      - name: Build
+        working-directory: ${{ needs.plan.outputs.app_dir }}
+        env: { FLAVOR: "${{ needs.plan.outputs.flavor }}", CONFIG: "${{ needs.plan.outputs.config }}" }
+        run: flutter build appbundle --release ${FLAVOR:+--flavor "$FLAVOR"} ${CONFIG:+--dart-define-from-file="$CONFIG"}
+      - name: Keep the files with the release
+        env: { HOME_DIR: "${{ needs.plan.outputs.app_dir }}" }
+        run: |
+          mkdir out
+          cp $(find "$HOME_DIR/build/app/outputs/bundle" -name '*.aab') "out/app-$TAG.aab"
+          map=$(find "$HOME_DIR/build/app/outputs/mapping" -name mapping.txt 2> /dev/null | head -1)
+          [ -z "$map" ] || cp "$map" "out/android-mapping-$TAG.txt"
+          ls -la out
+          [ "$DRY" = true ] || gh release upload "$TAG" out/* --clobber
+      - uses: actions/upload-artifact@v5
+        with: { name: aab, path: 'out/*.aab', retention-days: 1, compression-level: 0 }
+
+  start-test:
+    needs: [plan, android]
+    if: ${{ !cancelled() && needs.android.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with: { repository: waytoo-average/release-pipeline, ref: "${{ inputs.pipeline }}", path: .pipeline }
+      - uses: actions/download-artifact@v5
+        with: { name: aab, path: out }
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 17 }
+      - name: Make room, and let the emulator use the machine's processor
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL /usr/local/lib/android/sdk/ndk
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Install and start the finished app
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash .pipeline/pipeline/smoke.sh out/*.aab ${{ needs.plan.outputs.package }}
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with: { name: start-test, path: smoke, retention-days: 3, if-no-files-found: ignore }
+
+  # The app's own steps of after-build, one after the other. The built app is in out/.
+  after:
+    needs: [plan, start-test]
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.after != '[]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: "${{ inputs.ref }}" }
+      - uses: actions/checkout@v7
+        with: { repository: waytoo-average/release-pipeline, ref: "${{ inputs.pipeline }}", path: .pipeline }
+      - uses: actions/download-artifact@v5
+        with: { name: aab, path: out }
+      - run: python3 .pipeline/pipeline/appfile.py run after-build
+
+  # Apple's own machines build the iPhone app and give it to TestFlight.
+  ios:
+    needs: [plan, before, start-test, after]
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.ios == 'true' && needs.plan.outputs.dry == 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+      TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: "${{ inputs.ref }}" }
+      - uses: actions/checkout@v7
+        with: { repository: waytoo-average/release-pipeline, ref: "${{ inputs.pipeline }}", path: .pipeline }
+      - uses: ruby/setup-ruby@v1
+        with: { ruby-version: '3.3', bundler-cache: true, working-directory: .pipeline }
+      - name: Start the iPhone build
+        working-directory: .pipeline
+        run: APP_ROOT="$GITHUB_WORKSPACE" bundle exec fastlane ios cloud_build tag:"$TAG"
+
+  testers:
+    needs: [plan, start-test, after, ios]
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.dry == 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions: { contents: write, issues: write }
+    env: { GH_TOKEN: "${{ github.token }}", TAG: "${{ needs.plan.outputs.tag }}" }
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: "${{ inputs.ref }}", fetch-depth: 0 }
+      - uses: actions/checkout@v7
+        with: { repository: waytoo-average/release-pipeline, ref: "${{ inputs.pipeline }}", path: .pipeline }
+      - uses: ruby/setup-ruby@v1
+        with: { ruby-version: '3.3', bundler-cache: true, working-directory: .pipeline }
+      - name: Google Play, internal testing
+        if: needs.plan.outputs.android == 'true'
+        env: { SUPPLY_JSON_KEY_DATA: "${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}" }
+        run: |
+          gh release download "$TAG" -p '*.aab' -D aab
+          python3 .pipeline/pipeline/start_rollout.py play-notes notes
+          file=$(ls "$PWD"/aab/*.aab)
+          export APP_ROOT="$GITHUB_WORKSPACE"
+          cd .pipeline && bundle exec fastlane android testers aab:"$file" notes:"$APP_ROOT/notes"
+      - name: Start the rollout
+        run: python3 .pipeline/pipeline/start_rollout.py begin

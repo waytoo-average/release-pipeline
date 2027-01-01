@@ -1,0 +1,63 @@
+# Moves the release in progress from testers to 10%, 50% and 100%, or stops it. Rules: pipeline/rollout.py.
+# The app calls it every 6 hours, and when the label `approved` is added to the release's issue.
+name: rollout
+on:
+  workflow_call:
+    inputs:
+      dry_run: { type: boolean, default: false, description: Only say what it would do }
+      pipeline: { type: string, default: v1 }
+    secrets:
+      PLAY_SERVICE_ACCOUNT_JSON: { required: false }
+      ASC_KEY_ID: { required: false }
+      ASC_ISSUER_ID: { required: false }
+      ASC_KEY_P8: { required: false }
+      MS_TENANT_ID: { required: false }
+      MS_SELLER_ID: { required: false }
+      MS_CLIENT_ID: { required: false }
+      MS_CLIENT_SECRET: { required: false }
+      SENTRY_AUTH_TOKEN: { required: false }
+      STEP_ENV: { required: false }
+
+permissions: { contents: write, issues: write }
+
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs: { busy: "${{ steps.l.outputs.busy }}" }
+    env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
+    steps:
+      - id: l
+        run: |
+          busy=$(gh issue list --label release --state open --json number --jq 'length > 0')
+          echo "busy=$busy" >> "$GITHUB_OUTPUT"
+
+  move:
+    needs: look
+    if: needs.look.outputs.busy == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+      PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+      SUPPLY_JSON_KEY_DATA: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+      MS_TENANT_ID: ${{ secrets.MS_TENANT_ID }}
+      MS_SELLER_ID: ${{ secrets.MS_SELLER_ID }}
+      MS_CLIENT_ID: ${{ secrets.MS_CLIENT_ID }}
+      MS_CLIENT_SECRET: ${{ secrets.MS_CLIENT_SECRET }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with: { repository: waytoo-average/release-pipeline, ref: "${{ inputs.pipeline }}", path: .pipeline }
+      - uses: ruby/setup-ruby@v1
+        with: { ruby-version: '3.3', bundler-cache: true, working-directory: .pipeline }
+      - uses: ./.pipeline/.github/actions/msstore
+        if: env.MS_CLIENT_SECRET != ''
+      - env: { STEP_ENV: "${{ secrets.STEP_ENV }}", DRY_RUN: "${{ inputs.dry_run }}" }
+        run: |
+          set -a; eval "$(printf '%s\n' "$STEP_ENV" | python3 -c 'import sys,shlex; [print(k+"="+shlex.quote(v)) for k,_,v in (l.rstrip("\n").partition("=") for l in sys.stdin) if k.isidentifier()]')"; set +a
+          python3 .pipeline/pipeline/advance.py $([ "$DRY_RUN" != true ] || echo --dry-run)

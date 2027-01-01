@@ -1,0 +1,68 @@
+# Small jobs around the stores. None of them sends anything to users.
+#   keys            tries every key and reads what each store has now
+#   apple-missing   what App Store Connect still misses before a submission
+#   listing-check   lets Google Play check the store text and pictures without publishing them
+#   iphone-setup    Xcode Cloud: on, and started only by the pipeline
+#   iphone-status   how the newest iPhone builds went, and why one failed
+#   iphone-build    builds a version tag now
+#   iphone-check    opens the newest finished iPhone app: right version, right server, push
+name: tools
+on:
+  workflow_call:
+    inputs:
+      do: { type: string, required: true }
+      tag: { type: string, default: '' }
+      pipeline: { type: string, default: v1 }
+    secrets:
+      PLAY_SERVICE_ACCOUNT_JSON: { required: false }
+      ASC_KEY_ID: { required: false }
+      ASC_ISSUER_ID: { required: false }
+      ASC_KEY_P8: { required: false }
+      SENTRY_AUTH_TOKEN: { required: false }
+
+permissions: { contents: read }
+
+jobs:
+  tools:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      SUPPLY_JSON_KEY_DATA: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+      DO: ${{ inputs.do }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with: { repository: waytoo-average/release-pipeline, ref: "${{ inputs.pipeline }}", path: .pipeline }
+      - uses: ruby/setup-ruby@v1
+        with: { ruby-version: '3.3', bundler-cache: true, working-directory: .pipeline }
+      - working-directory: .pipeline
+        run: |
+          export APP_ROOT="$GITHUB_WORKSPACE"
+          fast() { bundle exec fastlane "$@"; }
+          case "$DO" in
+            keys)
+              bad=0
+              has() { python3 -c "import json,sys; sys.exit(not json.load(open('$APP_ROOT/release/app.json')).get('$1'))"; }
+              if has android; then
+                if [ -n "$SUPPLY_JSON_KEY_DATA" ]; then fast android check || bad=1; else echo "::warning::no Google Play key yet"; fi
+              fi
+              if has ios; then
+                if [ -n "$ASC_KEY_P8" ]; then fast ios check || bad=1; else echo "::warning::no App Store key yet"; fi
+              fi
+              if has sentry; then
+                if [ -n "$SENTRY_AUTH_TOKEN" ]; then python3 pipeline/advance.py --crashes || bad=1; else echo "::warning::no Sentry token yet"; fi
+              fi
+              exit $bad ;;
+            apple-missing) fast ios readiness ;;
+            listing-check) fast android listing check:true ;;
+            iphone-setup) fast ios cloud_setup ;;
+            iphone-status) fast ios cloud_status ;;
+            iphone-build) fast ios cloud_build tag:"$TAG" ;;
+            iphone-check) fast ios cloud_verify tag:"$TAG" ;;
+            *) echo "::error::unknown job $DO"; exit 1 ;;
+          esac

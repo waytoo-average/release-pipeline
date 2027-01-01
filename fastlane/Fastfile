@@ -1,0 +1,276 @@
+# Store uploads for any app: its identity comes from release/app.json in APP_ROOT.
+# The stores' own keys are in the environment; nothing signs in with a person's password.
+require "json"
+require "tmpdir"
+require "fileutils"
+require "cfpropertylist"
+
+ROOT    = ENV.fetch("APP_ROOT")
+PROFILE = JSON.parse(File.read(File.join(ROOT, "release", "app.json"), encoding: "UTF-8")).freeze
+LISTING = File.join(ROOT, "release", "listing").freeze
+
+platform :android do
+  before_all do
+    ENV["SUPPLY_PACKAGE_NAME"] = PROFILE.fetch("android").fetch("package")
+  end
+
+  desc "Pipeline: does the key open the app? Reads only"
+  lane :check do
+    %w[internal production].each do |track|
+      codes = begin
+        google_play_track_version_codes(track: track)
+      rescue StandardError => e
+        UI.user_error!("production: #{e.message.lines.first}") if track == "production"
+        []
+      end
+      UI.success("#{track}: #{codes.join(", ")}")
+    end
+  end
+
+  desc "Pipeline: upload a finished AAB and its What's new to Internal testing"
+  lane :testers do |options|
+    upload_to_play_store(
+      track: "internal",
+      release_status: "completed",
+      aab: options.fetch(:aab),
+      metadata_path: options.fetch(:notes),
+      skip_upload_metadata: true,
+      skip_upload_images: true,
+      skip_upload_screenshots: true,
+      timeout: 1800
+    )
+  end
+
+  desc "Pipeline: store text and pictures from release/listing/play"
+  lane :listing do |options|
+    upload_to_play_store(
+      track: "production", metadata_path: File.join(LISTING, "play"), skip_upload_aab: true, skip_upload_apk: true,
+      skip_upload_changelogs: true, sync_image_upload: true, validate_only: options[:check].to_s == "true"
+    )
+  end
+
+  desc "Pipeline: move a version from Internal testing to 10% of users, then 50%, 100%, or halt it"
+  lane :rollout do |options|
+    step = options.fetch(:step).to_s
+    code = options.fetch(:code).to_s
+    quiet = { skip_upload_aab: true, skip_upload_apk: true, skip_upload_metadata: true, skip_upload_changelogs: true,
+              skip_upload_images: true, skip_upload_screenshots: true, version_code: code }
+    live = begin
+      google_play_track_version_codes(track: "production").map(&:to_s).include?(code)
+    end
+    if step == "halted"
+      next UI.important("#{code} never reached production, nothing to halt") unless live
+      upload_to_play_store(track: "production", release_status: "halted", rollout: options.fetch(:at), **quiet)
+    elsif !live
+      share = step == "100" ? {} : { rollout: (step.to_f / 100).to_s }
+      upload_to_play_store(track: "internal", track_promote_to: "production",
+                           track_promote_release_status: step == "100" ? "completed" : "inProgress", **share, **quiet)
+    else
+      upload_to_play_store(track: "production", rollout: (step.to_f / 100).to_s, **quiet)
+    end
+  end
+end
+
+platform :ios do
+  APP = PROFILE.dig("ios", "bundle")
+
+  before_all do
+    app_store_connect_api_key(
+      key_id: ENV.fetch("ASC_KEY_ID"), issuer_id: ENV.fetch("ASC_ISSUER_ID"), key_content: ENV.fetch("ASC_KEY_P8")
+    )
+  end
+
+  desc "Does the key open the app? Reads only"
+  lane :check do
+    app = Spaceship::ConnectAPI::App.find(APP) || UI.user_error!("this key does not see #{APP}")
+    live = app.get_live_app_store_version(platform: Spaceship::ConnectAPI::Platform::IOS)
+    UI.success("live: #{live&.version_string}")
+    ask = lambda do |path|
+      uri = URI("https://api.appstoreconnect.apple.com/v1/#{path}")
+      answer = Net::HTTP.get_response(uri, { "Authorization" => "Bearer #{Spaceship::ConnectAPI.token.text}" })
+      answer.is_a?(Net::HTTPSuccess) ? JSON.parse(answer.body)["data"] : UI.important("#{path}: #{answer.code}") && nil
+    end
+    product = ask.call("apps/#{app.id}/ciProduct")
+    next UI.important("Xcode Cloud: not set up for this app") unless product
+    id = product["id"]
+    %w[primaryRepositories additionalRepositories].each do |kind|
+      names = (ask.call("ciProducts/#{id}/#{kind}") || []).map { |r| r["attributes"].values_at("ownerName", "repositoryName").join("/") }
+      UI.success("Xcode Cloud #{kind}: #{names.empty? ? "none" : names.join(", ")}")
+    end
+    (ask.call("ciProducts/#{id}/workflows") || []).each do |w|
+      UI.success("Xcode Cloud workflow: #{w["attributes"].compact.to_json}")
+    end
+    (ask.call("ciProducts/#{id}/buildRuns?limit=5&sort=-number") || []).each do |b|
+      a = b["attributes"]
+      UI.success("Xcode Cloud build #{a["number"]}: #{a["createdDate"]} #{a["executionProgress"]} #{a["completionStatus"]} #{a["issueCounts"].to_json}")
+    end
+    builds = ask.call("builds?filter[app]=#{app.id}&limit=5&sort=-uploadedDate") || []
+    UI.success("uploaded build numbers: #{builds.map { |b| b["attributes"]["version"] }.join(", ")}")
+  end
+
+  # One call to Apple's API with the key of before_all. Returns "data", or stops with Apple's reason.
+  def apple(verb, path, body = nil)
+    uri = URI("https://api.appstoreconnect.apple.com/v1/#{path}")
+    request = Net::HTTP.const_get(verb).new(uri, "Authorization" => "Bearer #{Spaceship::ConnectAPI.token.text}",
+                                                 "Content-Type" => "application/json")
+    request.body = body.to_json if body
+    answer = Net::HTTP.start(uri.host, uri.port, use_ssl: true) { |http| http.request(request) }
+    UI.user_error!("#{path}: #{answer.code} #{answer.body.to_s[0, 700]}") unless answer.is_a?(Net::HTTPSuccess)
+    JSON.parse(answer.body)["data"]
+  end
+
+  def cloud_product
+    apple("Get", "apps/#{Spaceship::ConnectAPI::App.find(APP).id}/ciProduct")["id"]
+  end
+
+  def cloud_workflow
+    apple("Get", "ciProducts/#{cloud_product}/workflows").first
+  end
+
+  desc "Xcode Cloud: on, and started only by this pipeline. Its secrets can only be set on the website"
+  lane :cloud_setup do
+    versions = { source: { isAllMatch: false, patterns: [{ pattern: "v", isPrefix: true }] } }
+    done = apple("Patch", "ciWorkflows/#{cloud_workflow["id"]}", { data: {
+      type: "ciWorkflows", id: cloud_workflow["id"],
+      attributes: { isEnabled: true, branchStartCondition: nil, manualTagStartCondition: versions,
+                    tagStartCondition: nil }
+    } })
+    UI.success("workflow: #{done["attributes"].compact.to_json}")
+  end
+
+  desc "Xcode Cloud: the version tags it can see"
+  lane :cloud_tags do
+    repo = apple("Get", "ciProducts/#{cloud_product}/primaryRepositories").first["id"]
+    tags = apple("Get", "scmRepositories/#{repo}/gitReferences?limit=200").select { |r| r["attributes"]["kind"] == "TAG" }
+    UI.success("tags: #{tags.map { |t| t["attributes"]["name"] }.join(", ")}")
+  end
+
+  desc "Xcode Cloud: build a version tag now"
+  lane :cloud_build do |options|
+    repo = apple("Get", "ciProducts/#{cloud_product}/primaryRepositories").first["id"]
+    tag = nil
+    10.times do                                  # Apple hears about a new tag a little later
+      tag = apple("Get", "scmRepositories/#{repo}/gitReferences?limit=200").find { |r| r["attributes"].values_at("kind", "name") == ["TAG", options.fetch(:tag)] }
+      break if tag
+      sleep 30
+    end
+    UI.user_error!("Apple does not see the tag #{options[:tag]}") unless tag
+    run = apple("Post", "ciBuildRuns", { data: { type: "ciBuildRuns", attributes: {}, relationships: {
+      workflow: { data: { type: "ciWorkflows", id: cloud_workflow["id"] } },
+      sourceBranchOrTag: { data: { type: "scmGitReferences", id: tag["id"] } }
+    } } })
+    UI.success("build #{run["attributes"]["number"]} started")
+  end
+
+  desc "Xcode Cloud: how the newest builds went, and the log lines that say why one failed"
+  lane :cloud_status do
+    runs = apple("Get", "ciProducts/#{cloud_product}/buildRuns?limit=50").sort_by { |r| -r["attributes"]["number"].to_i }
+    next UI.important("no builds yet") if runs.empty?
+    runs.first(3).each { |r| UI.success("build #{r["attributes"].values_at("number", "executionProgress", "completionStatus", "createdDate").join(" ")}") }
+    apple("Get", "ciBuildRuns/#{runs.first["id"]}/actions").each do |action|
+      UI.success("#{action["attributes"].values_at("name", "executionProgress", "completionStatus").join(" ")}")
+      apple("Get", "ciBuildActions/#{action["id"]}/issues").first(15).each { |i| UI.important(i["attributes"].values_at("issueType", "message").join(": ")[0, 400]) }
+      next unless action["attributes"]["completionStatus"].to_s =~ /FAILED|ERRORED/
+      apple("Get", "ciBuildActions/#{action["id"]}/artifacts").select { |f| f["attributes"]["fileType"] == "LOG_BUNDLE" }.each do |f|
+        Dir.mktmpdir do |dir|
+          File.binwrite("#{dir}/logs.zip", Net::HTTP.get(URI(f["attributes"]["downloadUrl"])))
+          sh("unzip", "-qo", "#{dir}/logs.zip", "-d", dir, log: false)
+          Dir["#{dir}/**/*.log"].sort.each do |log|
+            lines = File.read(log, encoding: "UTF-8", invalid: :replace).scrub.lines.map(&:strip)
+            told = lines.grep(/^===|error|warning:|could not|fatal|exit code/i).last(25)
+            UI.message("#{File.basename(log)}:\n#{told.map { |l| l[0, 300] }.join("\n")}") unless told.empty?
+          end
+        end
+      end
+    end
+  end
+
+  desc "Xcode Cloud: is the newest finished app the right one? Version, production server, push"
+  lane :cloud_verify do |options|
+    run = apple("Get", "ciProducts/#{cloud_product}/buildRuns?limit=50")
+          .select { |r| r["attributes"]["completionStatus"] == "SUCCEEDED" }.max_by { |r| r["attributes"]["number"].to_i }
+    UI.user_error!("no finished build") unless run
+    files = apple("Get", "ciBuildRuns/#{run["id"]}/actions").flat_map { |x| apple("Get", "ciBuildActions/#{x["id"]}/artifacts") }
+    UI.message("files: #{files.map { |f| f["attributes"].values_at("fileType", "fileName").join(" ") }.join(", ")}")
+    file = files.find { |f| f["attributes"]["fileType"] == "ARCHIVE_EXPORT" && f["attributes"]["fileName"] =~ /app-store/i }
+    UI.user_error!("no App Store file in build #{run["attributes"]["number"]}") unless file
+    Dir.mktmpdir do |dir|
+      File.binwrite("#{dir}/a.zip", Net::HTTP.get(URI(file["attributes"]["downloadUrl"])))
+      sh("unzip", "-qo", "#{dir}/a.zip", "-d", "#{dir}/a", log: false)
+      sh("unzip", "-qo", Dir["#{dir}/a/**/*.ipa"].first, "-d", "#{dir}/ipa", log: false)
+      root = Dir["#{dir}/ipa/Payload/*.app"].first
+      info = CFPropertyList.native_types(CFPropertyList::List.new(file: "#{root}/Info.plist").value)
+      code = File.binread("#{root}/Frameworks/App.framework/App")
+      profile = File.binread("#{root}/embedded.mobileprovision")
+      push = profile[/<key>aps-environment<\/key>\s*<string>(\w+)/m, 1]
+      server = PROFILE.dig("ios", "contains").to_a.all? { |text| code.include?(text) }
+      UI.success("version #{info["CFBundleShortVersionString"]} build #{info["CFBundleVersion"]}, production server #{server}, push #{push}")
+      right = info["CFBundleShortVersionString"] == options.fetch(:tag)[/v([\d.]+)/, 1] && server && push == "production"
+      UI.user_error!("this is not the app to release") unless right
+    end
+  end
+
+  desc "What App Store Connect still misses before a submission. Reads only, prints no account details"
+  lane :readiness do
+    app = Spaceship::ConnectAPI::App.find(APP) || UI.user_error!("this key does not see #{APP}")
+    versions = apple("Get", "apps/#{app.id}/appStoreVersions?limit=5")
+    versions.each { |v| UI.success("version #{v["attributes"].values_at("versionString", "appStoreState").join(" ")}") }
+    info = apple("Get", "apps/#{app.id}/appInfos").first
+    UI.message("age rating: #{info["attributes"]["appStoreAgeRating"] || "EMPTY"}")
+    open = versions.find { |v| %w[PREPARE_FOR_SUBMISSION REJECTED DEVELOPER_REJECTED METADATA_REJECTED].include?(v["attributes"]["appStoreState"]) }
+    next UI.important("no version is open for editing; the submission makes one") unless open
+    review = begin
+      apple("Get", "appStoreVersions/#{open["id"]}/appStoreReviewDetail")
+    rescue StandardError
+      nil
+    end
+    filled = (review || {})["attributes"].to_h.transform_values { |v| !v.to_s.empty? }
+    %w[contactFirstName contactPhone contactEmail demoAccountName demoAccountPassword notes].each { |k| UI.message("review #{k}: #{filled[k] ? "filled" : "EMPTY"}") }
+    apple("Get", "appStoreVersions/#{open["id"]}/appStoreVersionLocalizations").each do |l|
+      a = l["attributes"]
+      UI.message("#{a["locale"]}: #{%w[description keywords supportUrl].map { |k| "#{k} #{a[k].to_s.empty? ? "EMPTY" : "filled"}" }.join(", ")}")
+    end
+  end
+
+  desc "Fails while Apple has not finished processing a build of this version"
+  lane :ready do |options|
+    build = latest_testflight_build_number(app_identifier: APP, version: options.fetch(:version), initial_build_number: 0)
+    UI.user_error!("no build of #{options[:version]} in App Store Connect yet") if build.to_i.zero?
+    UI.success("build #{build}")
+  end
+
+  desc "Submit the newest build of this version. Apple releases it over 7 days after approval (phased:false: at once)"
+  lane :submit do |options|
+    version = options.fetch(:version)
+    build = latest_testflight_build_number(app_identifier: APP, version: version, initial_build_number: 0)
+    UI.user_error!("no build of #{version} in App Store Connect yet") if build.to_i.zero?
+    app = Spaceship::ConnectAPI::App.find(APP)
+    first = app.get_live_app_store_version(platform: Spaceship::ConnectAPI::Platform::IOS).nil?
+    Dir.mktmpdir do |text|
+      FileUtils.cp_r("#{options.fetch(:notes)}/.", text)
+      listing = options[:listing].to_s == "true" && File.directory?(File.join(LISTING, "apple"))
+      FileUtils.cp_r("#{LISTING}/apple/.", text) if listing
+      # Apple refuses What's new and the 7-day release for the very first version of an app.
+      Dir["#{text}/*/release_notes.txt"].each { |f| File.delete(f) } if first
+      pictures = File.join(LISTING, "apple-screenshots")
+      pictures = nil unless listing && File.directory?(pictures)
+      upload_to_app_store(
+        app_identifier: APP, app_version: version, build_number: build.to_s, metadata_path: text,
+        skip_binary_upload: true, skip_screenshots: pictures.nil?, screenshots_path: pictures, overwrite_screenshots: !pictures.nil?,
+        submit_for_review: true, automatic_release: true, phased_release: !first && options[:phased].to_s != "false",
+        force: true, run_precheck_before_submit: false, submission_information: { add_id_info_uses_idfa: false }
+      )
+    end
+  end
+
+  desc "Pause Apple's 7-day release of the live version"
+  lane :pause do |options|
+    app = Spaceship::ConnectAPI::App.find(APP)
+    live = app.get_live_app_store_version(platform: Spaceship::ConnectAPI::Platform::IOS)
+    unless live && live.version_string == options.fetch(:version)
+      next UI.user_error!("#{options[:version]} is not live. If it waits for review, remove it in App Store Connect")
+    end
+    phased = live.fetch_app_store_version_phased_release
+    phased ? phased.pause : UI.important("no 7-day release is running")
+  end
+end

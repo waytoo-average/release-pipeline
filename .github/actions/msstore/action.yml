@@ -1,0 +1,18 @@
+name: Microsoft Store tool
+description: Installs msstore and signs in. Needs the four MS_ values in the environment.
+runs:
+  using: composite
+  steps:
+    - uses: microsoft/microsoft-store-apppublisher@v1.4
+    # msstore keeps its login in the system keyring. GitHub's Linux machines have none, so start one for this job.
+    - name: Keyring
+      shell: bash
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq libsecret-1-0 gnome-keyring dbus-x11 > /dev/null
+        eval "$(dbus-launch --sh-syntax)"
+        echo "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" >> "$GITHUB_ENV"
+        echo | gnome-keyring-daemon --unlock --components=secrets > /dev/null
+    - name: Sign in to the Microsoft Store
+      shell: bash
+      run: msstore reconfigure --tenantId "$MS_TENANT_ID" --sellerId "$MS_SELLER_ID" --clientId "$MS_CLIENT_ID" --clientSecret "$MS_CLIENT_SECRET"

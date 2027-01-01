@@ -1,0 +1,1 @@
+<manifest><uses-permission android:name="android.permission.CAMERA"/><!-- <uses-permission android:name="x.OLD"/> --><uses-permission android:name="a.READ_MEDIA_IMAGES" tools:node="remove"/></manifest>
