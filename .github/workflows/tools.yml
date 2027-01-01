@@ -47,7 +47,6 @@ jobs:
         run: |
           gh release view store-media > /dev/null 2>&1 || exit 0
           gh release download store-media -p '*.mp4' -D store-media
-          sudo apt-get install -y -qq ffmpeg > /dev/null
           for f in store-media/*.mp4; do
             IFS=. read -r store lang name _ <<< "$(basename "$f")"
             mkdir -p "release/listing/$store-previews/$lang" && mv "$f" "release/listing/$store-previews/$lang/$name.mp4"

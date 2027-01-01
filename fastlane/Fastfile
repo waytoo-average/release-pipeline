@@ -242,10 +242,23 @@ platform :ios do
   # Apple's video places, by the size of the file.
   PREVIEWS = { [886, 1920] => "IPHONE_67", [1200, 1600] => "IPAD_PRO_3GEN_129" }.freeze
 
+  # Width and height from the mp4 itself: the last 8 bytes of a track's header (tkhd). Sound tracks say 0.
+  def video_size(file)
+    data = File.binread(file)
+    at = 0
+    while (at = data.index("tkhd", at))
+      length = data[at - 4, 4].unpack1("N")
+      size = data[at - 4 + length - 8, 8].unpack("NN").map { |n| n >> 16 }
+      return size if size.min.positive?
+      at += 4
+    end
+    UI.user_error!("#{File.basename(file)} is not an mp4 video")
+  end
+
   # Videos in release/listing/apple-previews/<lang>/. One that is there already, under the same name, is left alone.
   def upload_previews(version)
     Dir[File.join(LISTING, "apple-previews", "*", "*.mp4")].sort.each do |file|
-      size = sh("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", file, log: false).strip.split(",").map(&:to_i)
+      size = video_size(file)
       place = PREVIEWS[size] || UI.user_error!("#{File.basename(file)} is #{size.join("x")}, Apple has no place for that")
       lang = File.basename(File.dirname(file))
       text = version.get_app_store_version_localizations.find { |l| l.locale == lang } || UI.user_error!("no #{lang} page in App Store Connect")
