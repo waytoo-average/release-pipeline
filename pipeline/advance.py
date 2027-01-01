@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -69,7 +70,8 @@ def crashes(state, env, p):
         with urllib.request.urlopen(req, timeout=30) as r:
             groups = json.load(r)['groups']
     except Exception as e:                       # no data is handled as "do not move"
-        print(f'Sentry: {type(e).__name__}')
+        why = e.read().decode('utf-8', 'replace')[:300] if isinstance(e, urllib.error.HTTPError) else e
+        print(f'Sentry: {getattr(e, "code", type(e).__name__)} {why}')
         return None
     count = {g['by']['session.status']: g['totals']['sum(session)'] for g in groups}
     return {'sessions': sum(count.values()), 'crashed': count.get('crashed', 0)}
