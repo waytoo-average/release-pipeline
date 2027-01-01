@@ -31,7 +31,7 @@ which is why this repo can be public (GitHub only lets repos of different owners
 | `version_files` | Other files with the version: `file`, `pattern` (its first group is kept), `value` |
 | `private_files`, `config` | Build files that are not in git; the one passed to Flutter as `--dart-define-from-file` |
 | `android` | `package`, `flavor` |
-| `ios` | `bundle`, `contains` (texts the finished app must hold, such as its server) |
+| `ios` | `bundle`, `contains` (texts the finished app must hold, such as its server), `min_build` (Apple is never sent a lower build number) |
 | `windows` | `store_id` |
 | `sentry` | `host`, `org`, `release` (such as `my-app@{version}`), `environment` |
 | `waits` | Other waiting hours: `{"fix": {"10": 6}}` |

@@ -223,7 +223,8 @@ jobs:
         run: APP_ROOT="$GITHUB_WORKSPACE" bundle exec fastlane ios cloud_build tag:"$TAG"
 
   testers:
-    needs: [plan, start-test, after, ios]
+    # Not after ios: an iPhone build that is late or fails never holds back Android.
+    needs: [plan, start-test, after]
     if: ${{ !cancelled() && !failure() && needs.plan.outputs.dry == 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30

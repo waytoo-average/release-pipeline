@@ -244,6 +244,8 @@ platform :ios do
     version = options.fetch(:version)
     build = latest_testflight_build_number(app_identifier: APP, version: version, initial_build_number: 0)
     UI.user_error!("no build of #{version} in App Store Connect yet") if build.to_i.zero?
+    least = PROFILE.dig("ios", "min_build").to_i
+    UI.user_error!("build #{build} is below #{least}: set the next build number in App Store Connect > Xcode Cloud > Settings, then build again") if build.to_i < least
     app = Spaceship::ConnectAPI::App.find(APP)
     first = app.get_live_app_store_version(platform: Spaceship::ConnectAPI::Platform::IOS).nil?
     Dir.mktmpdir do |text|
