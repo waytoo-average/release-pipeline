@@ -3,17 +3,18 @@
 Puts an app's release keys into its GitHub repo, once. The owner runs this; no key is printed or saved.
 
   .\set_keys.ps1 -App "D:\path\to\app repo"             everything, one question at a time
-  .\set_keys.ps1 -App "D:\path\to\app repo" -Only play  one of: files, android, play, apple, sentry, check
+  .\set_keys.ps1 -App "D:\path\to\app repo" -Only play  one of: files, android, play, apple, sentry, cloud, check
 
   files    the settings files named in release/app.json (private_files)
   android  the signing key and its passwords file
   play     the Google Play service account file
   apple    the App Store Connect key (.p8) and its two ids
   sentry   the token that reads crash numbers (organization token, scope org:read)
+  cloud    copies the settings file, ready to paste in Xcode Cloud as the secret PROD_CONFIG_B64
 #>
 param(
     [Parameter(Mandatory = $true)][string]$App,
-    [ValidateSet('all', 'files', 'android', 'play', 'apple', 'sentry', 'check')][string]$Only = 'all'
+    [ValidateSet('all', 'files', 'android', 'play', 'apple', 'sentry', 'cloud', 'check')][string]$Only = 'all'
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath $App).Path
@@ -97,6 +98,11 @@ function Save-Sentry {
     Set-Key 'SENTRY_AUTH_TOKEN' $token
 }
 
+if ($Only -eq 'cloud') {
+    Set-Clipboard (Get-Base64 (Join-Path $code $about.config))
+    Write-Host 'Copied. Paste it in Xcode Cloud as the secret PROD_CONFIG_B64, then copy something else.' -ForegroundColor Green
+    exit 0
+}
 if ($Only -eq 'check') { gh secret list --repo $repo; exit 0 }
 $todo = [ordered]@{
     files   = { if ($about.private_files) { Save-Files } else { $false } }
