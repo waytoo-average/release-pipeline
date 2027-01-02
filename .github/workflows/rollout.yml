@@ -5,6 +5,7 @@ on:
   workflow_call:
     inputs:
       dry_run: { type: boolean, default: false, description: Only say what it would do }
+      now: { type: string, default: '', description: 'The owner sends this store to everyone at once; the others wait for the label approved' }
       pipeline: { type: string, default: v1 }
     secrets:
       PLAY_SERVICE_ACCOUNT_JSON: { required: false }
@@ -67,7 +68,7 @@ jobs:
           done
       - uses: ./.pipeline/.github/actions/msstore
         if: env.MS_CLIENT_SECRET != ''
-      - env: { STEP_ENV: "${{ secrets.STEP_ENV }}", DRY_RUN: "${{ inputs.dry_run }}" }
+      - env: { STEP_ENV: "${{ secrets.STEP_ENV }}", DRY_RUN: "${{ inputs.dry_run }}", NOW: "${{ inputs.now }}" }
         run: |
           set -a; eval "$(printf '%s\n' "$STEP_ENV" | python3 -c 'import sys,shlex; [print(k+"="+shlex.quote(v)) for k,_,v in (l.rstrip("\n").partition("=") for l in sys.stdin) if k.isidentifier()]')"; set +a
-          python3 .pipeline/pipeline/advance.py $([ "$DRY_RUN" != true ] || echo --dry-run)
+          python3 .pipeline/pipeline/advance.py $([ "$DRY_RUN" != true ] || echo --dry-run) ${NOW:+--now "$NOW"}

@@ -330,6 +330,64 @@ class Main(unittest.TestCase):
         self.assertEqual((saved['step'], pushed), ('beta', ['beta']))
 
 
+class OneStore(unittest.TestCase):
+    """One store to everyone, the others when the owner adds the label."""
+    def go(self, state, yes, *args, actor='waytoo-average', steps=(), broken=False, health=None):
+        said, saved, pushed, closed = [], [], [], []
+
+        def gh(*a):
+            if a[:2] == ('issue', 'comment'):
+                said.append(a[-1])
+            if a[:2] == ('release', 'upload'):
+                saved.append(json.loads(Path(a[3]).read_text(encoding='utf-8')))
+            if a[:2] == ('issue', 'close'):
+                closed.append(a[2])
+            return ''
+
+        def store(name):
+            def go(s, *a):
+                if broken:
+                    raise subprocess.CalledProcessError(1, name)
+                pushed.append((name, s['step']))
+            return go
+        p = {**P, 'owner': 'waytoo-average', 'approval': 'always', 'steps': list(steps)}
+        env = {**{k: 'x' for s in ('android', 'ios') for k in advance.NEEDS[s]}, 'GITHUB_ACTOR': actor}
+        with mock.patch.object(advance, 'gh', gh), mock.patch.object(advance.app, 'load', return_value=p), \
+                mock.patch.object(advance, 'current', return_value=('v1', json.loads(json.dumps(state)))), \
+                mock.patch.object(advance, 'issue', return_value=7), mock.patch.object(advance, 'crashes', return_value=health), \
+                mock.patch.object(advance, 'approved', return_value=yes), \
+                mock.patch.object(advance, 'STORES', {n: store(n) for n in advance.NEEDS}), \
+                mock.patch.object(advance.app, 'run', return_value='fails' not in steps), \
+                mock.patch.dict(advance.os.environ, env, clear=True), mock.patch.object(sys, 'argv', ['advance.py', *args]):
+            code = advance.main()
+        return code, saved[-1] if saved else None, pushed, closed, said
+
+    def setUp(self):
+        self.beta = rollout.new_state('1.2.0', 35, 'update', now=NOW)
+
+    def test_android_now_then_the_iphone_after_the_yes(self):
+        code, s, pushed, closed, said = self.go(self.beta, False, '--now', 'android')
+        self.assertEqual((code, pushed, closed, s['held']), (0, [('android', '100')], [], ['ios']))
+        self.assertIn('ios', said[0])
+        self.assertEqual(self.go(s, False), (0, None, [], [], []))       # every 6 hours: nothing happens
+        code, s, pushed, closed, _ = self.go(s, True)
+        self.assertEqual((code, pushed, closed, 'held' in s), (0, [('ios', '100')], ['7'], False))
+
+    def test_a_store_that_failed_is_tried_again_alone(self):
+        _, s, _, closed, _ = self.go(self.beta, False, '--now', 'android', broken=True)
+        self.assertEqual((s['failed'], closed), (['android'], []))
+        self.assertEqual(self.go(s, False)[2], [('android', '100')])
+
+    def test_what_is_refused(self):
+        for more in ({'actor': 'someone'}, {'steps': ['fails']}, {'health': {'sessions': 5, 'crashed': 4}}):
+            self.assertEqual(self.go(self.beta, False, '--now', 'android', **more)[:4], (1, None, [], []), more)
+        self.assertEqual(self.go(self.beta, False, '--now', 'windows')[0], 1)
+        self.assertEqual(self.go({**self.beta, 'step': '10'}, False, '--now', 'android')[0], 1)
+
+    def test_a_dry_run_changes_nothing(self):
+        self.assertEqual(self.go(self.beta, False, '--now', 'android', '--dry-run'), (0, None, [], [], []))
+
+
 class Workflows(unittest.TestCase):
     def test_every_script_they_name_exists(self):
         root = HERE.parents[1]

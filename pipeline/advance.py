@@ -4,6 +4,7 @@ The state is rollout.json on the GitHub release. The rules are in rollout.py.
 
   python pipeline/advance.py            do it
   python pipeline/advance.py --dry-run  only say what it would do
+  python pipeline/advance.py --now android   the owner sends this store to everyone; the others wait for the label
 """
 import argparse
 import json
@@ -161,6 +162,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--dry-run', action='store_true')
     ap.add_argument('--crashes', action='store_true', help='only try the Sentry token')
+    ap.add_argument('--now', default='', help='send this store to everyone, hold the others')
     args = ap.parse_args()
     p = app.load()
     if args.crashes:
@@ -177,15 +179,30 @@ def main():
             return 0
         tag, state = found
         number = issue(tag)
-        action, step, why = rollout.decide(
-            state, crashes(state, os.environ, p), datetime.now(timezone.utc), approved(number, owner),
-            p.get('approval', 'major'), p.get('waits'))
+        before = json.dumps(state, sort_keys=True)
+        health, yes = crashes(state, os.environ, p), approved(number, owner)
+        if args.now:
+            no = (f'only {owner} can do this' if os.environ.get('GITHUB_ACTOR') != owner else
+                  rollout.one_store_now(state, args.now, configured(os.environ, p), health))
+            if no:
+                print(f'::error::{no}')
+                return 1
+            action, step, why = 'advance', '100', f'{owner} chose: {args.now} to everyone now'
+        elif state.get('held') and yes:
+            action, step, why = 'release', state['step'], f"approved: {', '.join(state.pop('held'))}"
+        else:
+            action, step, why = rollout.decide(state, health, datetime.now(timezone.utc), yes,
+                                               p.get('approval', 'major'), p.get('waits'))
         print(f'{tag}: {action} -> {step} ({why})')
         if args.dry_run:
             return 0
-        before = json.dumps(state, sort_keys=True)
-        if action == 'advance' and state['step'] == 'beta' and not app.run(p, 'before-users', ROOT):
-            action, step, why = 'alert', 'beta', "one of the app's own steps did not pass, see the run"
+        if (args.now or action == 'release' or (action == 'advance' and state['step'] == 'beta')) \
+                and not app.run(p, 'before-users', ROOT):
+            why = "one of the app's own steps did not pass, see the run"
+            if args.now or action == 'release':    # nothing is saved, so it can be asked again
+                print(f'::error::{why}')
+                return 1
+            action, step = 'alert', 'beta'
         if action in ('advance', 'halt'):
             state.update(step=step, since=datetime.now(timezone.utc).isoformat())
         failed = push_stores(state, os.environ, folder, p)
@@ -193,6 +210,10 @@ def main():
         if action in ('advance', 'halt'):
             say.append({'halt': f'**Stopped.** {why}. Phones that already updated keep this version; send a fix.',
                         'advance': f'Now at **{step}%** of users ({why}).'}[action])
+            if state.get('held'):
+                say.append(f"@{owner} still waiting: {', '.join(state['held'])}. Add the label `approved` here to send it.")
+        elif action == 'release':
+            say.append(f'Sent ({why}).')
         elif action in ('ask', 'alert') and state.get('told') != action + step:
             state['told'] = action + step
             say.append({'ask': f'@{owner} the test version is ready. Check it on real phones (list above), '
@@ -207,7 +228,7 @@ def main():
             gh('release', 'upload', tag, str(folder / 'rollout.json'), '--clobber')
         if say and number:
             gh('issue', 'comment', str(number), '--body', '\n\n'.join(say))
-        if state['step'] == '100' and not failed and number:
+        if state['step'] == '100' and not failed and not state.get('held') and number:
             gh('release', 'edit', tag, '--prerelease=false', '--latest')
             app.run(p, 'after-release', ROOT)
             gh('issue', 'close', str(number))

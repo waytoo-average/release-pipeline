@@ -67,7 +67,20 @@ def new_state(version, build, kind, now=None, straight=False):
 
 
 def lagging(state, configured):
-    """Stores that have not reached the current step yet (review can take days)."""
+    """Stores that have not reached the current step yet (review can take days). Held stores wait for the owner."""
     if state['step'] == 'beta':
         return []
-    return [s for s in configured if state['stores'].get(s) != state['step']]
+    return [s for s in configured if state['stores'].get(s) != state['step'] and s not in state.get('held', [])]
+
+
+def one_store_now(state, store, configured, health):
+    """The owner sends one store to everyone; the others wait for the label. Returns why not, or None when done."""
+    if store not in configured:
+        return f'{store} is not a store of this app, or its key is missing'
+    if state['step'] != 'beta':
+        return f"this release is already past the testers ({state['step']})"
+    bad = unhealthy(health)
+    if bad:
+        return bad
+    state.update(step='100', held=[s for s in configured if s != store])
+    return None

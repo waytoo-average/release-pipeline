@@ -59,6 +59,7 @@ App repo > Actions > **release** > Run workflow: `fix` (bugs), `update` (screens
 GitHub opens an issue "Release v..." that says where it is.
 
 - **Approve:** add the label `approved` to that issue. It goes out within minutes.
+- **One store now:** Actions > **rollout** > Run workflow, pick the store in `now`. It goes to everyone; the other stores wait for the label.
 - **Stop it from reaching more people:** close the issue.
 - **It failed before the stores:** fix the cause on `main` and start again with the same version in `exact`.
 - **It stopped by itself:** phones that updated keep the version. Fix the cause and release a `fix`.
