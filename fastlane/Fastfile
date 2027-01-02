@@ -273,6 +273,43 @@ platform :ios do
     apple("Get", "betaGroups?filter[builds]=#{build["id"]}").each { |g| UI.success("build #{number} is in group #{g["attributes"]["name"]}, public link #{g["attributes"]["publicLinkEnabled"] == true}") }
   end
 
+  def outside_groups(build)
+    (apple("Get", "builds/#{build["id"]}/betaGroups?limit=50") || []).reject { |g| g["attributes"]["isInternalGroup"] || g["attributes"]["name"] == CLOSE }
+  end
+
+  def outside_state(build)
+    apple("Get", "builds/#{build["id"]}/buildBetaDetail")["attributes"]["externalBuildState"]
+  end
+
+  # Xcode Cloud puts every build in its own outside group once Apple approves it, also a held one.
+  desc "TestFlight: take the newest builds nobody has yet out of every outside group but the close testers"
+  lane :close_only do
+    apple("Get", "builds?filter[app]=#{Spaceship::ConnectAPI::App.find(APP).id}&limit=3&sort=-uploadedDate").each do |build|
+      number = build["attributes"]["version"]
+      state = outside_state(build)
+      next UI.important("build #{number} is already with outside testers, left as it is") if state == "IN_BETA_TESTING"
+      outside_groups(build).each do |g|
+        apple("Delete", "betaGroups/#{g["id"]}/relationships/builds", { data: [{ type: "builds", id: build["id"] }] })
+        UI.success("build #{number} taken out of group #{g["attributes"]["name"]}")
+      end
+      UI.user_error!("build #{number} is still in another outside group") unless outside_groups(build).empty?
+      UI.success("build #{number}: #{state}, in no outside group but #{CLOSE}")
+    end
+  end
+
+  desc "TestFlight: start the test of the newest build, only while the close testers are its only outside group"
+  lane :close_start do
+    build = newest_build
+    number = build["attributes"]["version"]
+    others = outside_groups(build).map { |g| g["attributes"]["name"] }
+    UI.user_error!("build #{number} is also in #{others.join(", ")}: run iphone-only first") unless others.empty?
+    state = outside_state(build)
+    next UI.success("build #{number}: already in test") if state == "IN_BETA_TESTING"
+    UI.user_error!("build #{number} is #{state}, not approved yet") unless state == "BETA_APPROVED"
+    apple("Post", "buildBetaNotifications", { data: { type: "buildBetaNotifications", relationships: { build: { data: { type: "builds", id: build["id"] } } } } })
+    UI.success("build #{number}: #{outside_state(build)}")
+  end
+
   desc "TestFlight: a link to join the close testers, for at most that many people"
   lane :close_link do |options|
     group = apple("Patch", "betaGroups/#{close_group["id"]}", { data: { type: "betaGroups", id: close_group["id"], attributes: {

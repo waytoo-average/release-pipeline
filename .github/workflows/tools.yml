@@ -1,4 +1,4 @@
-# Small jobs around the stores. None of them sends anything to users.
+# Small jobs around the stores. None of them sends anything to users; iphone-start reaches only the close testers.
 #   keys            tries every key and reads what each store has now
 #   apple-missing   what App Store Connect still misses before a submission
 #   apple-listing   puts the App Store text, pictures and videos in the draft version, submits nothing
@@ -7,6 +7,8 @@
 #   iphone-status   how the newest iPhone builds went, and why one failed
 #   iphone-hold     TestFlight: keeps the newest build from outside testers
 #   iphone-review   TestFlight: the newest build to the small group "Close testers", and to Apple's test review
+#   iphone-only     TestFlight: takes builds nobody has yet out of every outside group but "Close testers"
+#   iphone-start    TestFlight: opens the approved build to "Close testers", refuses while another outside group has it
 #   iphone-link     a link to join that group, for at most 20 people
 #   iphone-tester   adds one person to that group; the email goes in the tag field
 #   iphone-build    builds a version tag now
@@ -80,6 +82,8 @@ jobs:
             iphone-status) fast ios cloud_status; fast ios testflight ;;
             iphone-hold) fast ios outside_testers send:false ;;
             iphone-review) fast ios close_review ;;
+            iphone-only) fast ios close_only ;;
+            iphone-start) fast ios close_start ;;
             iphone-link) fast ios close_link ;;
             iphone-tester) echo "::add-mask::$TAG"; fast ios close_tester email:"$TAG" ;;
             iphone-build) fast ios cloud_build tag:"$TAG" ;;
