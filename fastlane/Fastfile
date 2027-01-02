@@ -274,7 +274,7 @@ platform :ios do
   end
 
   def outside_groups(build)
-    (apple("Get", "builds/#{build["id"]}/betaGroups?limit=50") || []).reject { |g| g["attributes"]["isInternalGroup"] || g["attributes"]["name"] == CLOSE }
+    (apple("Get", "betaGroups?filter[builds]=#{build["id"]}&limit=50") || []).reject { |g| g["attributes"]["isInternalGroup"] || g["attributes"]["name"] == CLOSE }
   end
 
   def outside_state(build)
